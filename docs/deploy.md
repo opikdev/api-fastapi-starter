@@ -4,7 +4,7 @@ Work through this page before the API takes real traffic. Every setting is liste
 
 ## Get the image
 
-Pushing a `vX.Y.Z` tag runs the same gates as CI: lint, types, tests, the migration check, and the end-to-end tests. Then it builds the image, scans it with Trivy, and fails on any fixable HIGH or CRITICAL finding before anything is pushed. Only then does it publish the image for amd64 and arm64 to `ghcr.io`, with an SBOM and a signed build provenance attestation. Verify the attestation before you deploy:
+Pushing a `vX.Y.Z` tag runs the same gates as CI: lint, types, tests, the migration check, and the end-to-end tests. Then it builds the image, scans it with Trivy, and fails on any fixable HIGH or CRITICAL finding before anything is pushed. Every Monday, the Security workflow scans the latest released image again. If it fails, update the base image and release a new version. Only then does it publish the image for amd64 and arm64 to `ghcr.io`, with an SBOM and a signed build provenance attestation. Verify the attestation before you deploy:
 
 ```sh
 gh attestation verify oci://ghcr.io/<OWNER>/<REPO>:<VERSION> --owner <OWNER>
