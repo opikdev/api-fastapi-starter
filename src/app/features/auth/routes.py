@@ -1,4 +1,4 @@
-"""POST /v1/users, POST /v1/sessions, DELETE /v1/sessions/current, and GET /v1/users/me."""
+"""Registration, login, logout, and the current user: reading and deleting the account."""
 
 import hashlib
 from datetime import datetime, timedelta
@@ -55,6 +55,10 @@ class CreateSession(ApiModel):
     ] = "body"
 
 
+class DeleteUser(ApiModel):
+    password: Annotated[str, Field(min_length=1, examples=["correct-horse-battery"])]
+
+
 class UserOut(ApiModel):
     id: str = Field(examples=["usr_0190a7e4c1d27c3e9b8f6a5d4c3b2a10"])
     email: str
@@ -71,6 +75,25 @@ class SessionOut(ApiModel):
         ),
     ] = None
     expires_at: datetime
+
+
+async def count_password_attempt(request: Request, session: DbSession, email: str) -> str:
+    """Counts a wrong password for the account, and raises a 429 over the limit.
+
+    It counts first, so parallel guesses can't skip the limit. Refund the returned key when the
+    password is right.
+    """
+    settings = request.app.state.settings
+    policy = ratelimit.Policy(
+        "login", settings.login_failure_limit, settings.login_failure_window_seconds
+    )
+    # Keyed by email whether or not the account exists, so a 429 reveals nothing.
+    key = f"login:{hashlib.sha256(email.encode()).hexdigest()}"
+    attempt = await ratelimit.hit(session, key, policy)
+    if attempt.exceeded:
+        ratelimit.usages(request.scope).append(attempt)
+        raise ratelimit.rate_limited(attempt, "Too many wrong passwords for this account.")
+    return key
 
 
 def present(user_id: object, email: str, created_at: datetime) -> UserOut:
@@ -117,19 +140,12 @@ async def create_user(body: Credentials, session: DbSession) -> UserOut:
 async def create_session(
     body: CreateSession, session: DbSession, request: Request, response: Response
 ) -> SessionOut:
-    settings = request.app.state.settings
     email = body.email.strip().lower()
-    # Keyed by email whether or not the account exists, so a 429 reveals nothing.
-    failures_key = f"login:{hashlib.sha256(email.encode()).hexdigest()}"
-    policy = ratelimit.Policy(
-        "login", settings.login_failure_limit, settings.login_failure_window_seconds
-    )
-    # Count the attempt first and refund it on success, so parallel guesses can't skip the limit.
-    attempt = await ratelimit.hit(session, failures_key, policy)
-    if attempt.exceeded:
+    try:
+        failures_key = await count_password_attempt(request, session, email)
+    except ProblemError:
         await run_in_threadpool(verify_password, body.password, DUMMY_HASH)
-        ratelimit.usages(request.scope).append(attempt)
-        raise ratelimit.rate_limited(attempt, "Too many failed logins for this account.")
+        raise
 
     user = (await session.execute(select(User).where(User.email == email))).scalar_one_or_none()
     # Verify against a dummy hash for unknown emails, so both answers take the same time.
@@ -179,3 +195,32 @@ async def delete_current_session(
 )
 async def get_current_user(user: Authenticated) -> UserOut:
     return present(user.id, user.email, user.created_at)
+
+
+@router.delete(
+    "/users/me",
+    status_code=status.HTTP_204_NO_CONTENT,
+    operation_id="deleteCurrentUser",
+    summary="Delete the current user",
+    description=(
+        "Deletes the account and all its data for good, and ends every session. "
+        "It asks for the password, so a stolen session is not enough."
+    ),
+    dependencies=[Depends(auth_rate_limit)],
+    responses=responses(Slug.VALIDATION_FAILED, Slug.UNAUTHORIZED, Slug.WRONG_PASSWORD),
+)
+async def delete_current_user(
+    body: DeleteUser, user: Authenticated, session: DbSession, request: Request, response: Response
+) -> None:
+    failures_key = await count_password_attempt(request, session, user.email)
+    stored = (
+        await session.execute(select(User.password_hash).where(User.id == user.id))
+    ).scalar_one_or_none()
+    # No user means that another request just deleted it, which is what this one asks for.
+    if stored is not None and not await run_in_threadpool(verify_password, body.password, stored):
+        raise ProblemError(Slug.WRONG_PASSWORD, "That password is wrong.")
+    await ratelimit.refund(session, failures_key)
+    # Every foreign key to users cascades, so this removes all of the user's data.
+    await session.execute(delete(User).where(User.id == user.id))
+    await session.commit()
+    clear_session_cookie(response)

@@ -16,8 +16,8 @@ Set these on the API process. `.env.example` lists every option with a safe defa
 | `TRUST_PROXY_HOPS` | number | `0` | How many proxies in front of the API append to `X-Forwarded-For`. `0` ignores the header and uses the socket address |
 | `SESSION_TTL_HOURS` | number | `168` | Session lifetime, up to `9600` (400 days), the longest a browser keeps a cookie |
 | `RATE_LIMIT_PER_MINUTE` | number | `300` | Per client, across `/v1` |
-| `AUTH_RATE_LIMIT_PER_MINUTE` | number | `10` | Per client, on registration and login |
-| `LOGIN_FAILURE_LIMIT` | number | `5` | Failed logins per email before login is locked for the rest of the window |
+| `AUTH_RATE_LIMIT_PER_MINUTE` | number | `10` | Per client, on registration, login, and account deletion |
+| `LOGIN_FAILURE_LIMIT` | number | `5` | Wrong passwords per email before login and account deletion are locked for the rest of the window |
 | `LOGIN_FAILURE_WINDOW_SECONDS` | number | `900` | Window for `LOGIN_FAILURE_LIMIT` |
 | `SHUTDOWN_DRAIN_SECONDS` | number | `5` | On `SIGTERM`, how long `/readyz` fails while the API keeps serving. `0` skips the drain |
 | `SHUTDOWN_TIMEOUT_SECONDS` | number | `30` | How long in-flight requests, or the worker's running jobs, get to finish. At least `DATABASE_STATEMENT_TIMEOUT_MS`, or the API refuses to start |
@@ -38,8 +38,8 @@ Set `TRUST_PROXY_HOPS` to the number of proxies you run, such as `1` behind one 
 | Limit | Policy name | Key | Applies to |
 |---|---|---|---|
 | `RATE_LIMIT_PER_MINUTE` | `global` | Client network | Every `/v1` request |
-| `AUTH_RATE_LIMIT_PER_MINUTE` | `auth` | Client network | `POST /v1/users` and `POST /v1/sessions` |
-| `LOGIN_FAILURE_LIMIT` | `login` | SHA-256 of the email | Failed `POST /v1/sessions` |
+| `AUTH_RATE_LIMIT_PER_MINUTE` | `auth` | Client network | `POST /v1/users`, `POST /v1/sessions`, and `DELETE /v1/users/me` |
+| `LOGIN_FAILURE_LIMIT` | `login` | SHA-256 of the email | Wrong passwords at `POST /v1/sessions` and `DELETE /v1/users/me` |
 
 The client network is the IPv4 address, or the /64 prefix of an IPv6 address, written like `2001:db8:1:2::/64`. An IPv4-mapped IPv6 address counts as IPv4. Counts live in Postgres, so every instance shares them.
 
@@ -50,7 +50,7 @@ RateLimit-Policy: "global";q=300;w=60, "auth";q=10;w=60
 RateLimit: "global";r=238;t=25, "auth";r=9;t=55
 ```
 
-`q` is the quota per window of `w` seconds, `r` what remains, and `t` the seconds until the window resets. On a 429, `RateLimit` and `Retry-After` describe only the limit that was exceeded. The `login` policy appears only on its own 429, so other responses never reveal it. Login checks it before the password, and counts only failed logins, so a correct password can't get through a locked email until the window ends. See [ADR 008](decisions/008-key-rate-limits-by-network-and-account.md).
+`q` is the quota per window of `w` seconds, `r` what remains, and `t` the seconds until the window resets. On a 429, `RateLimit` and `Retry-After` describe only the limit that was exceeded. The `login` policy appears only on its own 429, so other responses never reveal it. Login and account deletion check it before the password, and count only wrong passwords, so a correct password can't get through a locked email until the window ends. See [ADR 008](decisions/008-key-rate-limits-by-network-and-account.md).
 
 ## Deploy
 

@@ -62,6 +62,17 @@ async def test_deleting_a_user_removes_their_data(
         assert orphans == (0,)
 
 
+async def test_every_user_can_be_deleted(owner: psycopg.AsyncConnection) -> None:
+    # 'a' and 'r' mean NO ACTION and RESTRICT, which make Postgres refuse to delete the user.
+    blocking = await (
+        await owner.execute(
+            "select conname from pg_constraint where contype = 'f' "
+            "and confrelid = 'public.users'::regclass and confdeltype in ('a', 'r')"
+        )
+    ).fetchall()
+    assert blocking == []
+
+
 async def test_constraints_follow_the_naming_convention(owner: psycopg.AsyncConnection) -> None:
     rows = await (
         await owner.execute(

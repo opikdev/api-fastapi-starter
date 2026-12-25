@@ -463,6 +463,12 @@ async def test_serves_an_openapi_document_that_matches_the_committed_one(
     create_note = served["paths"]["/v1/notes"]["post"]["responses"]
     assert create_note["422"] == {"$ref": "#/components/responses/IdempotencyKeyReused"}
     assert "422" not in served["paths"]["/v1/notes/{note_id}"]["patch"]["responses"]
+    # Two problems share this status, so the response names both.
+    delete_user = served["paths"]["/v1/users/me"]["delete"]["responses"]
+    assert delete_user["403"] == {"$ref": "#/components/responses/ForbiddenOrWrongPassword"}
+    description = served["components"]["responses"]["ForbiddenOrWrongPassword"]["description"]
+    assert "urn:problem:forbidden" in description
+    assert "urn:problem:wrong-password" in description
 
 
 async def test_serves_swagger_ui_from_its_own_origin_under_a_strict_csp(
@@ -583,3 +589,14 @@ async def test_answers_a_constraint_violation_without_naming_the_constraint(
             assert "insert" not in response.text.lower()
         other = await http.post("/v1/test-constraint", params={"statement": "select 1/0"})
     assert_problem(other, 500, "internal-error")
+
+
+async def test_logout_accepts_an_empty_chunked_body(database: Database) -> None:
+    async def nothing() -> AsyncIterator[bytes]:
+        yield b""
+
+    async with api(database) as client:
+        user = await client.sign_up()
+        response = await user.request("DELETE", "/v1/sessions/current", content=nothing())
+    assert response.request.headers["transfer-encoding"] == "chunked"
+    assert response.status_code == 204, response.text
