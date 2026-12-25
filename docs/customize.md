@@ -8,7 +8,7 @@ Projects created with `pik new` are already renamed. To rename a clone by hand, 
 
 Copy the shape of `notes`:
 
-1. Add a table to `src/app/db.py`, with a `uuidv7()` primary key and a `user_id` foreign key.
+1. Add a table to `src/app/db.py`, with a `uuidv7()` primary key and a `user_id` foreign key with `ondelete="CASCADE"`, so people can delete their account. `SET NULL` keeps the row without the user. A test fails if neither is set.
 2. Autogenerate a migration, read it, then apply it:
 
    ```sh

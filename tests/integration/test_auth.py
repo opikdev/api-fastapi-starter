@@ -9,6 +9,7 @@ import pytest
 
 from app import security
 from app.features.auth import routes
+from app.ids import Prefix, parse_id
 from tests.conftest import Database
 from tests.helpers import PASSWORD, Api, api, assert_field_error, assert_problem
 
@@ -354,7 +355,7 @@ async def test_login_locks_an_account_after_too_many_failures_even_for_the_right
     assert [response.status_code for response in failures] == [401, 401]
     assert all('"login"' not in response.headers["ratelimit-policy"] for response in failures)
     body = assert_problem(blocked, 429, "rate-limited")
-    assert body["detail"].startswith("Too many failed logins for this account. Retry in ")
+    assert body["detail"].startswith("Too many wrong passwords for this account. Retry in ")
     assert blocked.headers["ratelimit-policy"].endswith(', "login";q=2;w=900')
     remaining, _, reset = blocked.headers["ratelimit"].removeprefix('"login";r=').partition(";t=")
     assert remaining == "0"
@@ -428,3 +429,100 @@ async def test_accepts_the_bearer_scheme_in_any_case(database: Database) -> None
             for scheme in ("bearer", "BEARER", "Bearer")
         ]
     assert [response.status_code for response in responses] == [200, 200, 200]
+
+
+async def test_deleting_the_account_removes_the_user_their_data_and_every_session(
+    database: Database, owner: psycopg.AsyncConnection
+) -> None:
+    async with api(database) as client:
+        user = await client.sign_up()
+        await user.create_note()
+        cookie = session_cookie(await cookie_login(client, user.email))
+        response = await user.request("DELETE", "/v1/users/me", json={"password": PASSWORD})
+        assert response.status_code == 204, response.text
+        assert_clears_the_cookie(response)
+        assert_problem(await user.request("GET", "/v1/users/me"), 401, "unauthorized")
+        assert_problem(await client.http.get("/v1/users/me", headers=cookie), 401, "unauthorized")
+        assert_problem(await login(client, user.email, PASSWORD), 401, "invalid-credentials")
+    for table, column in (("users", "id"), ("notes", "user_id")):
+        left = await (
+            await owner.execute(
+                f"select count(*) from {table} where {column} = %s",  # noqa: S608
+                [parse_id(Prefix.USER, user.id)],
+            )
+        ).fetchone()
+        assert left == (0,)
+
+
+async def test_deleting_the_account_leaves_other_people_alone_and_frees_the_email(
+    database: Database,
+) -> None:
+    async with api(database) as client:
+        other = await client.sign_up()
+        user = await client.sign_up()
+        response = await user.request("DELETE", "/v1/users/me", json={"password": PASSWORD})
+        assert response.status_code == 204
+        assert (await other.request("GET", "/v1/users/me")).status_code == 200
+        await client.sign_up(user.email)
+
+
+@pytest.mark.parametrize(
+    ("body", "status", "slug"),
+    [
+        ({"password": "wrong-horse-battery"}, 403, "wrong-password"),
+        ({"password": "x"}, 403, "wrong-password"),
+        (None, 400, "validation-failed"),
+        ({}, 400, "validation-failed"),
+        ({"password": PASSWORD, "reason": "none"}, 400, "validation-failed"),
+    ],
+)
+async def test_deleting_the_account_needs_the_right_password(
+    database: Database, body: dict[str, str] | None, status: int, slug: str
+) -> None:
+    async with api(database) as client:
+        user = await client.sign_up()
+        response = await user.request("DELETE", "/v1/users/me", json=body)
+        assert_problem(response, status, slug)
+        assert (await user.request("GET", "/v1/users/me")).status_code == 200
+
+
+async def test_deleting_the_account_needs_a_session_from_the_same_site(database: Database) -> None:
+    async with api(database) as client:
+        user = await client.sign_up()
+        cookie = session_cookie(await cookie_login(client, user.email))
+        anonymous = await client.http.request("DELETE", "/v1/users/me", json={"password": PASSWORD})
+        cross_site = await client.http.request(
+            "DELETE",
+            "/v1/users/me",
+            json={"password": PASSWORD},
+            headers={**cookie, "Sec-Fetch-Site": "cross-site"},
+        )
+        assert (await user.request("GET", "/v1/users/me")).status_code == 200
+    assert_problem(anonymous, 401, "unauthorized")
+    assert_problem(cross_site, 403, "forbidden")
+
+
+async def test_deleting_the_account_twice_at_once_causes_no_server_error(
+    database: Database,
+) -> None:
+    async with api(database) as client:
+        user = await client.sign_up()
+        responses = await asyncio.gather(
+            *(user.request("DELETE", "/v1/users/me", json={"password": PASSWORD}) for _ in range(2))
+        )
+    statuses = {response.status_code for response in responses}
+    assert 204 in statuses
+    assert statuses <= {204, 401}
+
+
+async def test_deleting_the_account_shares_its_guesses_with_login(database: Database) -> None:
+    async with api(database, LOGIN_FAILURE_LIMIT="2") as client:
+        user = await client.sign_up()
+        wrong = await user.request(
+            "DELETE", "/v1/users/me", json={"password": "wrong-horse-battery"}
+        )
+        await login(client, user.email, "wrong-horse-battery")
+        blocked = await user.request("DELETE", "/v1/users/me", json={"password": PASSWORD})
+        assert_problem(await login(client, user.email, PASSWORD), 429, "rate-limited")
+    assert_problem(wrong, 403, "wrong-password")
+    assert_problem(blocked, 429, "rate-limited")

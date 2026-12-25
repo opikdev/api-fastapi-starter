@@ -1,7 +1,8 @@
 """The OpenAPI document: FastAPI's, plus the problems and headers that middleware adds.
 
 Every /v1 problem response points at a shared component in `components.responses`. Routes list
-their own problems with `responses(...)`, and `RULES` adds the ones middleware can return.
+their own problems with `responses(...)`, and `_middleware_problems` adds the
+ones middleware can return.
 """
 
 from typing import Any
@@ -62,8 +63,17 @@ def header(name: str) -> dict[str, str]:
     return {"$ref": f"#/components/headers/{name}"}
 
 
-def _component_name(slug: Slug) -> str:
-    return "".join(part.title() for part in slug.value.split("-"))
+def _component_name(slugs: tuple[Slug, ...]) -> str:
+    return "Or".join("".join(part.title() for part in slug.value.split("-")) for slug in slugs)
+
+
+def _by_status(slugs: set[Slug]) -> dict[int, tuple[Slug, ...]]:
+    """Groups the problems that share a status, always in the same order."""
+    grouped: dict[int, tuple[Slug, ...]] = {}
+    for slug in sorted(slugs, key=lambda item: (CATALOG[item][0], item.value)):
+        status = CATALOG[slug][0]
+        grouped[status] = (*grouped.get(status, ()), slug)
+    return grouped
 
 
 def _middleware_problems(path: str, method: str, operation: dict[str, Any]) -> set[Slug]:
@@ -81,7 +91,7 @@ def _middleware_problems(path: str, method: str, operation: dict[str, Any]) -> s
     return slugs
 
 
-def _problem_response(slug: Slug, v1: bool) -> dict[str, Any]:
+def _problem_response(slugs: tuple[Slug, ...], v1: bool) -> dict[str, Any]:
     headers = {"X-Request-Id": header("XRequestId")}
     if v1:
         headers |= {
@@ -89,10 +99,13 @@ def _problem_response(slug: Slug, v1: bool) -> dict[str, Any]:
             "RateLimit": header("RateLimit"),
             "RateLimit-Policy": header("RateLimitPolicy"),
         }
-    if slug in {Slug.RATE_LIMITED, Slug.SERVICE_UNAVAILABLE}:
+    if not {Slug.RATE_LIMITED, Slug.SERVICE_UNAVAILABLE}.isdisjoint(slugs):
         headers["Retry-After"] = header("RetryAfter")
+    titles = [CATALOG[slug][1] for slug in slugs]
+    if len(slugs) > 1:
+        titles = [f"{CATALOG[slug][1]} (`urn:problem:{slug.value}`)" for slug in slugs]
     return {
-        "description": CATALOG[slug][1],
+        "description": ", or ".join(titles),
         "headers": headers,
         "content": {
             "application/problem+json": {"schema": {"$ref": "#/components/schemas/ProblemBody"}}
@@ -100,7 +113,9 @@ def _problem_response(slug: Slug, v1: bool) -> dict[str, Any]:
     }
 
 
-def _document_operation(path: str, method: str, operation: dict[str, Any], used: set[Slug]) -> None:
+def _document_operation(
+    path: str, method: str, operation: dict[str, Any], used: set[tuple[Slug, ...]]
+) -> None:
     v1 = path.startswith("/v1/")
     responses: dict[str, Any] = operation["responses"]
     default_422 = responses.get("422", {}).get("content", {}).get("application/json", {})
@@ -115,13 +130,12 @@ def _document_operation(path: str, method: str, operation: dict[str, Any], used:
     slugs |= _middleware_problems(path, method, operation)
     if v1 and operation.get("security") and "401" not in responses:
         slugs.add(Slug.UNAUTHORIZED)
-    for slug in sorted(slugs, key=lambda item: CATALOG[item][0]):
-        status = str(CATALOG[slug][0])
+    for code, group in _by_status(slugs).items():
         if v1:
-            responses[status] = {"$ref": f"#/components/responses/{_component_name(slug)}"}
-            used.add(slug)
+            responses[str(code)] = {"$ref": f"#/components/responses/{_component_name(group)}"}
+            used.add(group)
         else:
-            responses[status] = _problem_response(slug, v1=False)
+            responses[str(code)] = _problem_response(group, v1=False)
 
     for status, response in responses.items():
         if "$ref" in response or int(status) >= 400:
@@ -141,7 +155,7 @@ def build(app: FastAPI) -> dict[str, Any]:
     if app.openapi_schema:
         return app.openapi_schema
     schema = get_openapi(title=app.title, version=app.version, routes=app.routes)
-    used: set[Slug] = set()
+    used: set[tuple[Slug, ...]] = set()
     for path, operations in schema["paths"].items():
         for method, operation in operations.items():
             _document_operation(path, method, operation, used)
@@ -149,8 +163,8 @@ def build(app: FastAPI) -> dict[str, Any]:
     for name in ("HTTPValidationError", "ValidationError"):
         components.get("schemas", {}).pop(name, None)
     components["responses"] = {
-        _component_name(slug): _problem_response(slug, v1=True)
-        for slug in sorted(used, key=lambda item: (CATALOG[item][0], item.value))
+        _component_name(group): _problem_response(group, v1=True)
+        for group in sorted(used, key=lambda item: (CATALOG[item[0]][0], item))
     }
     components["headers"] = HEADERS
     app.openapi_schema = schema

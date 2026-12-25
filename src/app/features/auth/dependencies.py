@@ -1,4 +1,4 @@
-"""The current user, the session cookie, and the stricter rate limit on registration and login."""
+"""The current user, the session cookie, and the stricter rate limit on routes that hash passwords."""
 
 from dataclasses import dataclass
 from datetime import datetime

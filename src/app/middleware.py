@@ -243,7 +243,7 @@ class GuardV1:
             async with self.sessions() as session:
                 client = ratelimit.client_key(HTTPConnection(scope), self.proxy_hops)
                 await ratelimit.enforce(session, scope, f"global:{client}", self.policy)
-            self._check_body(scope, headers)
+            self._check_length(headers)
         except ProblemError as problem:
             await _send_problem(scope, send_with_headers, problem)
             return
@@ -260,6 +260,12 @@ class GuardV1:
                 too_large = ProblemError(Slug.PAYLOAD_TOO_LARGE, _too_large())
                 await _send_problem(scope, send_with_headers, too_large)
                 return
+        try:
+            # The body, not its headers, because a proxy can send an empty one in chunks.
+            self._check_content_type(scope, headers, body)
+        except ProblemError as problem:
+            await _send_problem(scope, send_with_headers, problem)
+            return
         replayed = False
 
         async def replay() -> Message:
@@ -272,15 +278,17 @@ class GuardV1:
         await self.app(scope, replay, send_with_headers)
 
     @staticmethod
-    def _check_body(scope: Scope, headers: Headers) -> None:
+    def _check_length(headers: Headers) -> None:
         length = headers.get("content-length")
         if length and length.isdigit() and int(length) > MAX_BODY_BYTES:
             raise ProblemError(Slug.PAYLOAD_TOO_LARGE, _too_large())
-        has_body = (length and length != "0") or "transfer-encoding" in headers
+
+    @staticmethod
+    def _check_content_type(scope: Scope, headers: Headers, body: bytes) -> None:
         content_type = headers.get("content-type", "").split(";")[0].strip().lower()
         if (
-            scope["method"] in {"POST", "PATCH", "PUT"}
-            and has_body
+            scope["method"] in {"POST", "PATCH", "PUT", "DELETE"}
+            and body
             and content_type != "application/json"
         ):
             raise ProblemError(

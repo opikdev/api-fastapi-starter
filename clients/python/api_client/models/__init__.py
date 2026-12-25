@@ -4,6 +4,7 @@ from .create_note import CreateNote
 from .create_session import CreateSession
 from .create_session_delivery import CreateSessionDelivery
 from .credentials import Credentials
+from .delete_user import DeleteUser
 from .field_error import FieldError
 from .health import Health
 from .note_list import NoteList
@@ -19,6 +20,7 @@ __all__ = (
     "CreateSession",
     "CreateSessionDelivery",
     "Credentials",
+    "DeleteUser",
     "FieldError",
     "Health",
     "NoteList",

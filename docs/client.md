@@ -41,6 +41,8 @@ const me = await fetch("/api/v1/users/me");
 
 The response has `expiresAt` and no `token`, and sets `__Host-session` with `HttpOnly`, `Secure`, and `SameSite=Strict`. The browser sends it on every same-origin request, and `DELETE /v1/sessions/current` clears it. Browsers treat `http://localhost` as secure, so the cookie works there in Chrome and Firefox. Other hosts need HTTPS.
 
+`DELETE /v1/users/me` with `{ "password": "..." }` deletes the account and clears the cookie. It has a body, which some proxies drop from a `DELETE`, so try it through yours.
+
 CORS never allows credentials, so the cookie only works from the API's own origin. From another origin, use a bearer token and list the origin in `CORS_ORIGINS`. Requests that change data from an origin that isn't listed get 403 `forbidden`.
 
 ## From other languages

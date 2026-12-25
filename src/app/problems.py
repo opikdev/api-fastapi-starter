@@ -12,6 +12,7 @@ class Slug(StrEnum):
     INVALID_CREDENTIALS = "invalid-credentials"
     UNAUTHORIZED = "unauthorized"
     FORBIDDEN = "forbidden"
+    WRONG_PASSWORD = "wrong-password"  # noqa: S105
     NOT_FOUND = "not-found"
     METHOD_NOT_ALLOWED = "method-not-allowed"
     EMAIL_TAKEN = "email-taken"
@@ -31,6 +32,7 @@ CATALOG: dict[Slug, tuple[int, str]] = {
     Slug.INVALID_CREDENTIALS: (401, "Invalid credentials"),
     Slug.UNAUTHORIZED: (401, "Authentication required"),
     Slug.FORBIDDEN: (403, "Forbidden"),
+    Slug.WRONG_PASSWORD: (403, "Wrong password"),
     Slug.NOT_FOUND: (404, "Resource not found"),
     Slug.METHOD_NOT_ALLOWED: (405, "Method not allowed"),
     Slug.EMAIL_TAKEN: (409, "Email already registered"),
